@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Check the staged versions only. Never print the matching secrets."""
+import os
+import re
+import subprocess
+import sys
+
+def git(*args):
+    return subprocess.check_output(['git', *args])
+
+patterns = {
+    'private key': rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----',
+    'access token': rb'(?:github_pat_|gh[pousr]_|sk-(?:proj-|ant-)?|xox[baprs]-)[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}',
+    'embedded login': rb'https?://[^\s/<>]+:[^\s/<>]+@',
+    'credential value': rb'''(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|authorization)\b["']?\s*[:=]\s*["']?(?:bearer\s+)?[a-z0-9_./+=-]{10,}''',
+    'local home path': rb'/(?:Use[r]s|hom[e])/[^/\s]+/',
+    'email address': rb'[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}',
+    'session identifier': rb'(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b',
+}
+blocked = False
+for raw in git('diff','--cached','--name-only','--diff-filter=ACMRT','-z').split(b'\0'):
+    if not raw:
+        continue
+    name = os.fsdecode(raw)
+    data = git('show', ':'+name)
+    reasons = []
+    if subprocess.run(['git','check-ignore','--no-index','-q','--',name]).returncode == 0:
+        reasons.append('ignored private or generated file')
+    if b'\0' in data and name != 'Assets/AppIcon.png':
+        reasons.append('unexpected binary')
+    for label,pattern in patterns.items():
+        if re.search(pattern,data):
+            reasons.append(label)
+    if reasons:
+        print('Commit blocked:',name,', '.join(reasons),file=sys.stderr)
+        blocked = True
+sys.exit(int(blocked))

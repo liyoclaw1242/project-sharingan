@@ -1,0 +1,344 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; script-src 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'">
+<link rel="stylesheet" href="theme.css">
+<header><div class="flex brand"><img src="Brand.png" alt=""><div><b>寫輪眼</b><span>SHARINGAN</span></div></div>
+<nav id="nav"><button data-page="home" class="on">總覽</button><button data-page="work">工作清單</button><button data-page="clean">清理空間</button></nav><span id="live">正在連線</span></header>
+<main>
+<div id="filter"><div class="sectionHead"><div><span class="kicker">ACTIVITY</span><h1>工作清單</h1></div><button class="flat" data-page="log" id="logLink">壓力紀錄 ›</button></div><div class="tool">
+<select id="scope" aria-label="工作類型"><option value="chat">專案與對話</option><option value="shared">Codex 共用</option><option value="orca">Orca / Claude</option><option value="mac">全機程序</option><option value="dirs">同目錄未歸屬</option><option value="review">內部審查</option></select>
+<select id="project" aria-label="專案"></select>
+<select id="sort" aria-label="排序"><option value="auto">優先順序</option><option value="cpu">CPU 由高到低</option><option value="mem">記憶體由高到低</option></select>
+<input id="query" class="push" placeholder="搜尋名稱、路徑、PID"><button id="pause">暫停</button></div></div>
+<div id="view">正在讀取 Mac 狀態…</div></main>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const mb=1048576,mem=n=>n>=1024*mb?(n/mb/1024).toFixed(2)+' GB':(n/mb).toFixed(1)+' MB',pct=n=>n.toFixed(1)+'%',base=s=>s?.split('/').pop()||s||'未知',sum=(a,k)=>a.reduce((n,p)=>n+p[k],0),stamp=t=>new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+let page='home',selected='',back='home',paused=false,d,history=[],seen=new Map(),now,samples=[],diagnosis={},events=[],lastTick=0,previousAlert=''
+let choices=[],chosen=new Set(),working=false,scanned=false,notice='',cacheFree=0
+const send=x=>window.webkit.messageHandlers.monitor.postMessage(x)
+const size=n=>n<1048576?Math.ceil(n/1024)+' KiB':mem(n).replace('GB','GiB').replace('MB','MiB')
+const identity=p=>p.pid+':'+p.birth
+const ago=ms=>ms<60000?Math.max(0,Math.floor(ms/1000))+' 秒':ms<3600000?Math.floor(ms/60000)+' 分':Math.floor(ms/3600000)+' 小時'
+// Fable's rolling CPU approach, with a faster path for severe pressure.
+function diagnose(win){
+ const last=win.at(-1),n=win.length,avg=new Map()
+ for(const s of win)for(const p of s.ps)avg.set(identity(p),(avg.get(identity(p))||0)+p.cpu/n)
+ const top=score=>last.ps.reduce((a,p)=>!a||score(p)>score(a)?p:a,null)
+ const topCPU=top(p=>avg.get(identity(p))),topMem=top(p=>p.mem)
+ const cpu=n>=3&&win.slice(-3).every(s=>s.cpu>=90)?2:n>=5&&win.filter(s=>s.cpu>=75).length>=n*.8&&last.cpu>=75?1:0
+ const memory=last.pressure>=4?2:last.pressure>=2?1:0
+ const cooling=last.pressure===1&&win.slice(-6).some(s=>s.pressure>=2)
+ return {avg,topCPU,topMem,cpu,memory,cooling,level:Math.max(cpu,memory)}
+}
+function update(s,visible=true){
+ const time=Date.now()
+ if(time-lastTick>6000||s.valid===false){samples=[];history=[];previousAlert=''}
+ lastTick=time
+ samples.push(s);if(samples.length>15)samples.shift()
+ history.push(s.cpu);if(history.length>60)history.shift()
+ const result=diagnose(samples)
+ for(const p of s.ps)if(p.id)seen.set(p.id,{...p,at:time})
+ for(const [k,p] of seen)if(time-p.at>600000)seen.delete(k)
+ const alert=[result.cpu,result.memory].join('/')
+ if(result.level&&alert!==previousAlert){
+  const source=p=>{if(!p)return '無可讀程序';const t=s.threads.find(t=>t.id===p.id);return (t?(t.project||base(t.dir))+' / '+t.title+' · ':'')+p.name+' #'+p.pid}
+  events.unshift(stamp(time)+'　'+[result.cpu?'全機 CPU '+pct(s.cpu)+'　單一程序平均最高 '+source(result.topCPU):'',result.memory?'記憶體壓力'+(result.memory===2?'危急':'偏高')+'　單一程序占用最高 '+source(result.topMem)+' · '+size(result.topMem?.mem||0)+'　交換空間 '+size(s.swap):''].filter(Boolean).join('　／　'))
+  events.length=Math.min(20,events.length)
+ }
+ if(!result.cooling||result.cpu)previousAlert=alert
+ if(paused||!visible)return
+ diagnosis=result;d=s;now=time
+ $('live').textContent='即時  '+new Date().toLocaleTimeString('zh-TW',{hour12:false})
+ render()
+}
+// Separate visible and automated Chrome instances by root process identity.
+function browsers(ps,avg){
+ const roots=ps.filter(p=>p.name==='Google Chrome')
+ return roots.map(root=>{
+  const members=ps.filter(p=>p.pid===root.pid||p.ppid===root.pid)
+  members.sort((a,b)=>b.mem-a.mem)
+  return {id:'browser'+identity(root),title:root.name,browser:true,
+    label:'主程序 '+root.pid+' · '+members.length+' 個程序',ps:members,mem:sum(members,'mem'),
+    cpu:sum(members,'cpu'),avg:members.reduce((s,p)=>s+(avg.get(identity(p))||0),0)}
+ })
+}
+function render(){
+ if(!d)return
+ if(page==='clean')return
+ const by=new Map(d.threads.map(t=>[t.id,{...t,ps:[]}]))
+ const dirs=[...new Set(d.threads.map(t=>t.dir).filter(x=>x&&x!='/'))].sort((a,b)=>b.length-a.length)
+ const shared=[],orca=[],codex=[],amb=new Map()
+ for(const p of d.ps){
+  const dir=dirs.find(x=>p.cwd===x||p.cwd?.startsWith(x+'/'))
+  if(p.id){
+   if(!by.has(p.id))by.set(p.id,{id:p.id,title:'未收錄的對話',dir:p.cwd||'',ps:[],last:{}})
+   by.get(p.id).ps.push(p);codex.push(p)
+  }else if(p.group==='Orca / Claude')orca.push(p)
+  else if(dir){
+   if(!amb.has(dir))amb.set(dir,{id:'dir'+dir,title:'同目錄程序 · 對話未知',dir,ps:[],amb:true,last:{}})
+   amb.get(dir).ps.push(p)
+   if(p.group==='Codex')codex.push(p)
+  }else if(p.group==='Codex'){shared.push(p);codex.push(p)}
+ }
+ const pressure=({1:'正常',2:'偏高',4:'危急'})[d.pressure]||'未知'
+ const chats=[...by.values(),...amb.values()]
+ for(const t of chats){
+  t.key=t.projectID||t.dir;t.label=t.project||base(t.dir);t.cpu=sum(t.ps,'cpu');t.mem=sum(t.ps,'mem')
+  t.prev=seen.get(t.id);t.parentName=by.get(t.parent)?.title
+  t.loc=t.ps.find(p=>p.cwd)?.cwd||t.prev?.cwd||t.last.cwd||t.dir
+  t.when=t.prev?.at||Date.parse(t.last.time)||0
+  t.activity=Date.parse(t.last.activity)||0
+  const end=({task_complete:'回合已完成',turn_aborted:'回合已中止'})[t.last.state]
+  const age=now-t.activity
+  t.avg=t.ps.reduce((n,p)=>n+(diagnosis.avg.get(identity(p))||0),0)
+  t.fresh=!end&&t.activity&&age<120000
+  t.silent=!d.error&&!end&&t.last.start&&Date.parse(t.last.start)<=t.activity&&age>=120000&&age<3600000&&t.avg<2&&t.cpu<2&&t.mem<d.ram*.25
+  const step=({CommandExecution:'已執行指令',Reasoning:'推理紀錄',UserMessage:'收到訊息',AgentMessage:'代理回覆',McpToolCall:'工具回傳'})[t.last.step]||'有活動'
+  t.note=t.silent?ago(age)+' 未更新':t.mem>=d.ram*.25?'占用 '+size(t.mem):t.ps.length&&t.avg>=2&&t.cpu>=2?'本機運算中':t.fresh?step+' · '+ago(age)+'前':t.ps.length?'本機有程序':end||'未定位'
+  t.state=end||t.note
+  t.rank=t.silent?4:t.avg>=2?3:t.fresh?2:t.ps.length?1:0
+  t.ps.sort((a,b)=>diagnosis.memory?b.mem-a.mem:b.cpu-a.cpu||b.mem-a.mem)
+ }
+ const g=new Map()
+ for(const t of chats){
+  if(!g.has(t.key))g.set(t.key,{key:t.key,title:t.label,dir:t.dir,ps:[],count:0})
+  let x=g.get(t.key);if(t.amb)x.unassigned=t.mem;if(!t.amb){x.ps.push(...t.ps);if(t.type!=='guardian_review')x.count++}
+ }
+ const groups=[...g.values()].sort((a,b)=>sum(b.ps,'cpu')-sum(a.ps,'cpu')||sum(b.ps,'mem')-sum(a.ps,'mem'))
+ const view=$('view')
+ $('filter').style.display=page==='work'?'block':'none'
+ const visible=chats.filter(t=>!t.amb&&(t.type!=='guardian_review'||t.ps.length))
+ const current=visible.filter(t=>t.rank>0).sort((a,b)=>b.rank-a.rank||b.avg-a.avg||b.activity-a.activity)
+ const processes=d.ps.map(p=>({...p,id:'pid'+identity(p),title:p.name,ps:[p],loc:p.cwd,dir:p.cwd,proc:true,label:byTitle(p.id)||p.group||'本機',avg:diagnosis.avg.get(identity(p))||0}))
+ const chrome=browsers(d.ps,diagnosis.avg)
+ const grouped=new Set(chrome.flatMap(x=>x.ps.map(p=>p.pid)))
+ const stalled=d.ps.filter(p=>p.still>=3&&['Google Chrome','Orca','ChatGPT','Claude','Blender'].includes(p.name))
+ const candidates=[...visible.filter(t=>t.ps.length),...chrome,...processes.filter(t=>!t.ps[0].id&&!grouped.has(t.pid))]
+ const top=k=>candidates.reduce((a,t)=>!a||t[k]>a[k]?t:a,null)
+ const disk=d.free!=null&&d.free<10240*mb
+ const quiet=current.filter(t=>t.silent)
+
+ if(page==='detail'){
+  const t=[...chats,...chrome,...processes].find(t=>t.id===selected)
+  const wrapper='<button class="flat back" data-page="'+back+'">‹　返回'+(back==='home'?'總覽':'工作清單')+'</button>'
+  if(!t){view.innerHTML=wrapper+'<div class="empty">目前未再觀測到這個項目。</div>';return}
+  const id=t.proc?t.ps[0].id:t.id
+  view.innerHTML=wrapper+'<div class="bar"><h2>'+esc(t.label)+'</h2>'+openChat(id)+'</div><div id="details" class="info"></div><p class="hint">CPU 100% 代表一個核心。工作目錄只反映本機位置，無法確認遠端推論位置。</p>'
+  detail(t);return
+ }
+ if(page==='log'){
+  view.innerHTML='<button class="flat back" data-page="'+back+'">‹　返回'+(back==='work'?'工作清單':'總覽')+'</button><div class="sectionHead"><div><span class="kicker">HISTORY</span><h1>壓力紀錄</h1></div><small>本次啟動 · 最多 20 筆</small></div>'+(events.map(x=>'<div class="log">'+esc(x)+'</div>').join('')||'<div class="empty">尚無持續高 CPU 或記憶體壓力紀錄。</div>');return
+ }
+ if(page==='home'){
+  const plan=decide({stalled,pressure:d.pressure,cpu:diagnosis.cpu,disk,stale:d.error,quiet,valid:d.valid,cooling:diagnosis.cooling,heavy:top('mem')?.mem>=d.ram*.35})
+  const target=plan.metric?top(plan.metric):null
+  const blocked=stalled.length&&plan.metric?'<div class="hint gold">疑似仍暫停　'+esc(stalled.map(p=>p.name+' · PID '+p.pid).join('、'))+'　請確認能否操作。</div>':''
+  if(target?.browser&&d.pressure===2)plan.text='先儲存網頁上的工作，再用 Chrome 工作管理員檢查高占用分頁。'
+  const rest=current.filter(t=>t!==target),list=rest.slice(0,3)
+  const lead=target?'<div class="bar"><h2>優先檢查</h2><small>'+(plan.metric==='avg'?'取樣期間平均 CPU 最高':'目前記憶體占用最高')+'</small></div>'+row(target,plan.metric):''
+  view.innerHTML='<section id="hero" style="--tone:var(--'+plan.tone+')"><div class="copy"><small>'+esc(plan.tag)+'</small><h1>'+esc(plan.title)+'</h1><p>'+esc(plan.text)+'</p>'+plan.button+'</div>'+eye()+'</section>'+readings(pressure,disk)+
+   (d.error&&plan.metric?'<div class="hint">Codex 對話索引暫時無法更新。</div>':'')+blocked+lead+
+   (target&&!rest.length?'':'<div class="bar"><h2>'+(target?'其他近期對話':'近期對話')+'　<span class="muted">'+rest.length+'</span></h2><button class="flat" data-page="work">查看全部 ›</button></div>'+
+   (list.map(t=>row(t)).join('')||'<div class="empty">'+(d.error?'無法讀取最新對話。':'近兩分鐘沒有新的對話活動，也沒看到可歸屬的本機程序。')+'</div>'))+
+   '<footer><span>'+esc(d.host||'Mac')+'　·　'+d.cores+' 核心　·　'+Math.round(d.ram/mb/1024)+' GB</span><button class="flat" data-page="log">壓力紀錄 '+events.length+' ›</button></footer>'
+  return
+ }
+ const scope=$('scope').value||'chat',sort=$('sort').value||'auto',query=$('query').value.trim().toLowerCase()
+ const sel=$('project'),old=sel.value
+ const options='<option value="">全部專案</option>'+groups.map(g=>'<option value="'+esc(g.key)+'">'+esc(g.title)+'</option>').join('')
+ if(sel.innerHTML!==options){sel.innerHTML=options;sel.value=groups.some(g=>g.key===old)?old:''}
+ sel.hidden=!['chat','dirs','review'].includes(scope)
+ const key=sel.hidden?'':sel.value
+ let rows=scope==='chat'?visible:scope==='review'?chats.filter(t=>t.type==='guardian_review'):scope==='dirs'?[...amb.values()]:processes.filter(p=>scope==='mac'||(scope==='shared'?shared:orca).includes(p.ps[0]))
+ rows=rows.filter(t=>(!key||t.key===key)&&[t.title,t.label,t.dir,t.loc,t.id,t.parentName,...t.ps.flatMap(p=>[p.pid,p.name,p.cwd])].join(' ').toLowerCase().includes(query))
+ rows.sort((a,b)=>sort==='auto'?(b.rank||0)-(a.rank||0)||b.avg-a.avg||b.mem-a.mem||b.activity-a.activity||b.updated-a.updated:b[sort]-a[sort])
+ const ps=rows.flatMap(t=>t.ps)
+ view.innerHTML='<div class="hint">'+rows.length+' 筆　'+(ps.length?'可觀測合計　CPU '+pct(sum(ps,'cpu'))+'　記憶體 '+size(sum(ps,'mem')):'— 暫無可歸屬程序')+'　／　交換空間 '+size(d.swap)+'</div>'+
+ '<div class="legend"><span>工作與來源</span><span>CPU</span><span>記憶體</span></div>'+
+ (rows.map(t=>row(t,'work')).join('')||'<div class="empty">沒有符合條件的工作。</div>')
+}
+function decide({stalled=[],pressure,cpu,disk,stale,quiet,valid,cooling,heavy}){
+ const action=(label,k)=>'<button class="primary" data-rank="'+k+'">'+label+' ›</button>'
+ const result=(tone,tag,title,text,button='',metric='')=>({tone,tag,title,text,button,metric})
+ if(pressure>=2)return result(pressure>=4?'red':'amber','記憶體壓力'+(pressure>=4?'危急':'偏高'),'先別啟動新任務',pressure>=4?'先儲存工作，再到占用較高的應用程式暫停不急的任務。':'等現有工作完成。若電腦仍慢，先查看占用較多的工作。',action('查看記憶體排行','mem'),'mem')
+ if(disk)return result('amber','磁碟空間不足','先騰出一些空間','剩餘空間已低於 10 GiB。先查看近 3 天激增的資料夾，再決定要清哪些快取。','<button class="primary" data-page="clean">查看空間用量 ›</button>')
+ if(cpu)return result(cpu===2?'red':'amber','CPU 持續偏高','先讓手上的任務跑完','暫緩啟動新工作。如果仍然卡頓，先看哪些程序持續使用 CPU。',action('查看 CPU 排行','cpu'),'avg')
+ if(stalled.length)return result('amber','系統曾因資源不足暫停程式','請確認 '+stalled[0].name+' 是否有回應','主程序連續多次沒有活動。先保存其他工作，避免直接強制結束。')
+ if(stale||!pressure)return result('amber','資訊不完整','正在重新讀取狀態','部分資料暫時無法取得。稍候會自動重試。')
+ if(valid===false)return result('mint','正在取樣','正在檢查 Mac 負載','第一次取樣需要幾秒鐘。')
+ if(cooling)return result('amber','記憶體壓力剛回落','先等負載穩定','目前壓力已恢復正常。再觀察幾秒鐘，確認沒有再次升高。',action('查看記憶體排行','mem'),'mem')
+ if(quiet.length){const t=quiet[0];return result('amber','有 '+quiet.length+' 筆對話待確認','對話已 '+ago(now-t.activity)+' 未更新',t.label+' 的「'+t.title.slice(0,38)+(t.title.length>38?'…':'')+'」可能正在等你回覆，或等待工具執行完畢。',openChat(t.id))}
+ if(heavy)return result('mint','記憶體壓力正常','留意大型工作','單一工作或程序占用至少 35% 記憶體。啟動另一個大型任務前，先確認目前的工作是否完成。','','mem')
+ return result('mint','Mac ・ '+(d.cpu>=75?'CPU 暫時升高':'負載正常'),d.cpu>=75?'先觀察幾秒鐘':'目前不用處理',d.cpu>=75?'正在確認用量是否持續升高。':'CPU 和記憶體負載穩定，可以繼續工作。')
+}
+function eye(){
+ const v=d.valid===false?0:Math.max(0,Math.min(100,d.cpu))
+ // Radial scale over 270 degrees. Static engraving is built once.
+ if(!eye.art){
+  const repeat=(n,draw)=>Array.from({length:n},(_,i)=>draw(i)).join('')
+  const ticks=repeat(101,i=>'<path transform="rotate('+(135+2.7*i)+')" d="M100 0H'+(i%10?i%5?104:107:111)+'" stroke-width="'+(i%10?.65:1.3)+'"/>')
+  const rays=repeat(108,i=>'<path transform="rotate('+(i*360/108)+')" d="M36 0H'+(i%3?69+i%7*3:94)+'" opacity="'+(i%3?.34:.86)+'"/>')
+  const iris=repeat(48,i=>'<path transform="rotate('+(i*7.5)+')" d="M9 0L'+(i%2?16:18)+' '+(i%3-1)+'" stroke="'+(i%2?'#ffbc72':'#410302')+'" opacity=".65" stroke-width=".9"/>')
+  const orbit=repeat(9,i=>'<ellipse rx="'+(132+i*12)+'" ry="'+(47+3*i)+'" transform="rotate('+(i*4-16)+')"/>')
+  const marks=repeat(12,i=>'<path transform="rotate('+(i*30)+')" d="M114 0l3 -2 3 2 -3 2Z"/>')
+  eye.art=`<defs>
+  <linearGradient id="metal" x1="0" x2=".85" y1="0" y2="1">
+   <stop stop-color="#81512a"/><stop offset=".26" stop-color="#ffe5a2"/><stop offset=".48" stop-color="#c98e45"/><stop offset=".69" stop-color="#ffedb8"/><stop offset=".9" stop-color="#c38539"/><stop offset="1" stop-color="#ffdb85"/>
+  </linearGradient>
+  <radialGradient id="stone"><stop stop-color="#120604"/><stop offset=".56" stop-color="#990e09"/><stop offset=".8" stop-color="#ff4126"/><stop offset="1" stop-color="#76150d"/></radialGradient>
+  <radialGradient id="field"><stop stop-color="#392011"/><stop offset="1" stop-color="#100e0b"/></radialGradient>
+  <path id="star" d="M0 -10L1.7 -1.7L9 0L1.7 1.7L0 10L-1.7 1.7L-9 0L-1.7 -1.7Z"/>
+  </defs>
+  <g transform="translate(230 120)" fill="none">
+  <g stroke="#bb8a46" opacity=".23" stroke-width=".55">${orbit}<path d="M-218 0H218M0 -119V119"/></g>
+  <g fill="#e9bf75"><use href="#star" x="-161"/><use href="#star" x="161"/><use href="#star" transform="translate(124 -62) scale(.6)"/><use href="#star" transform="translate(-124 62) scale(.6)"/></g>
+  <circle r="111" stroke="#8a673b" stroke-width=".6"/><circle r="98" fill="url(#field)" stroke="#946833" stroke-width=".7"/>
+  <circle r="91" stroke="#97703d" stroke-dasharray="1 4" stroke-width=".8"/>
+  <g fill="#c29654">${marks}</g><g stroke="#b38a4c">${ticks}</g>
+  <g stroke="#d1a059" stroke-width=".65">${rays}</g>
+  <g fill="url(#metal)">${repeat(18,i=>'<path transform="rotate('+(i*20)+')" d="M57 -2.7L88 0 57 2.7 67 0Z"/>')}</g>
+  <path d="M0 -80L74 49H-74Z" fill="#100c09" stroke="#ffe2a0" stroke-width="1.1"/>
+  <path d="M0 -74L68 46H-68Z" fill="url(#field)" stroke="url(#metal)" stroke-width="4.2"/>
+  <path d="M0 -65L59 41H-59Z" stroke="#95703e" stroke-width=".85"/>
+  <g transform="translate(0 10)">
+  <path d="M-44 4Q-3 -46 44 4Q1 43 -44 4Z" fill="#110806" stroke="url(#metal)" stroke-width="3"/>
+  <path d="M-39 3Q-1 -33 39 3Q0 33 -39 3Z" fill="url(#metal)"/>
+  <circle r="19" fill="url(#stone)" stroke="#4d220d" stroke-width="1.6"/>${iris}
+  <circle r="9" fill="#0b0605" stroke="#ff984d" stroke-width=".6"/><circle cx="6" cy="-7" r="2.7" fill="#fff0c7"/>
+  <path d="M-39 -5Q0 -44 39 -5M-33 17Q0 38 33 17" stroke="#e6ba6a" stroke-width=".8"/>
+  </g><use href="#star" y="-43" fill="#ffda84"/>
+  <path d="M-35 72H-13L-8 77H8L13 72H35" stroke="#d7a050" stroke-width=".8" fill="#100d09"/>
+  <text y="90" text-anchor="middle" fill="#e6cb96" font-size="10" letter-spacing="2" font-family="Baskerville">CPU</text>
+  </g>`
+ }
+ return '<svg viewBox="0 0 460 240" role="img" aria-label="全機 CPU '+pct(v)+'">'+eye.art+'<g transform="translate(230 120) rotate(135)"><circle r="98" fill="none" stroke="var(--tone)" stroke-width="2.2" stroke-dasharray="'+(v*4.61814)+' 617"/><path transform="rotate('+(v*2.7)+')" d="M94 0L103 -3V3Z" fill="var(--tone)"/></g></svg>'
+}
+function readings(pressure,disk){
+ const points=history.map((v,i)=>[i*99/Math.max(1,history.length-1),28-.26*v].join(',')).join(' ')
+ const graph=history.length<3?'':'<svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path d="M0 28H100" stroke="#554731"/><polyline points="'+points+'" fill="none" stroke="#d4aa68" stroke-width="1.5"/></svg>'
+ const unit=n=>size(n).replace(' ',' <span>')+'</span>'
+ return '<div class="readings"><button data-rank="cpu" title="查看 CPU 排行"><small>全機 CPU</small><b>'+(d.valid===false?'—':d.cpu.toFixed(1)+'<span>%</span>')+'</b>'+graph+'</button>'+
+ '<button data-rank="mem" title="查看記憶體排行"><small>記憶體壓力</small><b class="state '+(d.pressure===4?'hot':d.pressure===2?'gold':'')+'">'+pressure+'</b></button>'+
+ '<button data-page="log" title="查看壓力紀錄"><small>交換空間</small><b>'+unit(d.swap)+'</b></button>'+
+ '<button data-page="clean"><small>磁碟可用</small><b class="'+(disk?'gold':'')+'">'+unit(d.free||0)+'</b></button></div>'
+}
+function openChat(id){return /^[a-f0-9-]{36}$/i.test(id)?'<button class="primary" data-chat="'+id+'">在 Codex 開啟對話 ↗</button>':''}
+function row(t,kind){
+ const line=t.proc?'PID '+t.pid+' · '+t.label:t.label+(t.parentName?' / '+t.parentName:'')
+ const tag=t.silent?'待確認':t.amb?'未歸屬':t.note
+ const value=kind==='work'?'<span class="value">'+(t.ps.length?pct(t.cpu):'—')+'</span><span class="value">'+(t.ps.length?size(t.mem):'—')+'</span>':kind==='mem'?size(t.mem):kind==='avg'?pct(t.avg):'<span class="tag '+(t.silent?'gold':'muted')+'">'+esc(tag)+'</span>'
+ return '<button class="row" data-id="'+esc(t.id)+'"><span class="dot '+(t.silent?'gold':t.ps.length||t.fresh?'green':'muted')+'"></span><span class="title"><b class="clip">'+esc(t.title||'未命名')+'</b><small class="clip">'+esc(line+((kind==='mem'||kind==='avg')&&!t.proc&&!t.browser&&t.ps.length?'　·　'+t.ps[0].name:'')+(kind==='work'&&tag?'　·　'+tag:''))+'</small></span>'+value+'<em>›</em></button>'
+}
+function byTitle(id){return id&&d.threads.find(t=>t.id===id)?.title}
+function detail(t){
+ const el=$('details')
+ if(!t){el.textContent='請選擇其他分頁或調整搜尋條件。';return}
+ let h='<strong>'+esc(t.title)+'</strong>　<small>'+esc(t.proc?(byTitle(t.ps[0].id)||t.group||'本機'):t.browser?t.label:t.amb?'僅目錄吻合，不計入對話用量':t.id)+'</small>'
+ if(!t.proc&&t.ps.length)h+='<br>合計用量　CPU '+pct(t.cpu)+'　記憶體 '+size(t.mem)
+ if(t.browser)h+='<br>包含主程序與直接子程序。記憶體含壓縮或換出的部分，無法直接換算成目前使用的 RAM。'
+ if(!t.proc&&!t.browser)h+='<br>專案目錄　<code>'+esc(t.dir)+'</code>'+(t.parent?'<br>上層對話　'+esc(t.parentName||t.parent):'')
+ if(t.silent)h+='<br><span class="gold">請回到對話查看是否需要確認或輸入。最後事件距今 '+ago(now-t.activity)+'。</span>'
+ if(t.last?.start)h+='<br>回合開始　'+stamp(t.last.start)+'　<small>距今 '+ago(now-Date.parse(t.last.start))+'</small>'
+ if(t.activity)h+='<br>回合紀錄　'+stamp(t.activity)+'　'+esc(t.state||'最後活動')
+ if(!t.ps.length)h+='<br><span class="gold">未觀測到專屬本機程序</span>　<small>可能在等待、已完成、使用共用服務或遠端執行。</small>'
+ if(t.prev&&!t.ps.length)h+='<br>上次本機　'+stamp(t.prev.at)+'　'+esc(t.prev.name)+' · PID '+t.prev.pid+'　<code>'+esc(t.prev.cwd)+'</code>'
+ if(t.last?.cwd)h+='<br>指令紀錄　'+stamp(t.last.time)+'　<code>'+esc(t.last.cwd)+'</code>'
+ for(const p of t.ps){
+ const parent=d.ps.find(x=>x.pid===p.ppid)
+ h+='<div class="proc"><b>'+esc(p.name)+' · '+p.pid+'</b><span class="muted">← '+esc(parent?.name||'父程序')+' · '+p.ppid+'</span><span>'+pct(p.cpu)+'</span><span>'+size(p.mem)+'</span><code>'+esc(p.cwd||'無法取得目錄')+'　'+(p.id?(p.direct?'對話 ID 直接吻合':'繼承自上層程序'):'')+'</code></div>'
+ }
+ el.innerHTML=h
+}
+let report=null,measuring=false,metric='added',expanded=false
+function growthResult(data){
+ report=data;measuring=false
+ if(page==='clean')paintClean()
+}
+function requestGrowth(force=false){
+ if(measuring)return
+ measuring=true
+ send(force?'refreshGrowth':'growth')
+}
+function growthHTML(){
+ const header='<div class="bar"><h2>近 3 天激增資料夾</h2><small>'+(measuring?'背景掃描中…':report?.at?'掃描於 '+stamp(report.at*1000):'')+'</small></div>'
+ if(!report)return header+'<div class="empty">正在統計本機檔案，快取清理仍可使用。</div>'
+ if(report.error)return header+'<div class="empty">本次無法取得資料夾大小，請重新掃描。</div>'
+ const opts=[['added','新建檔案'],['changed','改寫舊檔'],['delta','淨增加']]
+ if(metric==='delta'&&!report.since)metric='added'
+ const list=report.rows.filter(r=>r[metric]>0).sort((a,b)=>b[metric]-a[metric])
+ const rows=list.slice(0,expanded?30:3).map(r=>{
+  const path=r.path==='.'?'~':'~/'+r.path
+  const sub=metric==='added'&&r.child?'　主要來自 '+r.child+'（'+size(r.peak)+'）':''
+  const hint=(r.partial?'部分可讀　':'')+'目前 '+size(r.total)+sub
+  const w=list[0][metric]
+  return '<button class="row growth" data-reveal="'+esc(r.path)+'" title="'+esc(path+'　'+hint+'　·　在 Finder 開啟')+'"><span class="title"><b class="clip">'+esc(path)+'</b><small class="clip">'+esc(hint)+'</small></span><span class="meter"><i style="width:'+(100*r[metric]/w)+'%"></i></span><b class="amount">'+(metric==='delta'?'+':'')+size(r[metric])+'</b><em>↗</em></button>'
+ }).join('')
+ const info=metric==='delta'?'從 '+stamp(report.since*1000)+' 起比較資料夾占用，只列正增量。':metric==='added'?'近 72 小時新建且仍存在的檔案占用，並非淨增量。':'近 72 小時改寫的舊檔目前總大小，並非寫入量。'
+ return header+'<div class="flex">'+opts.map(([key,title])=>'<button class="'+(key===metric?'on':'flat')+'" data-metric="'+key+'" '+(key==='delta'&&!report.since?'disabled title="首次掃描後才可比較"':'')+'>'+title+'</button>').join('')+
+ '<small class="push">點資料夾在 Finder 開啟</small></div><div class="hint">'+info+'</div>'+
+ (rows||'<div class="empty">這段期間沒有觀測到符合條件的資料夾。</div>')+
+ '<div class="flex hint"><span>僅統計可讀的本機資料。'+(report.missed?'部分路徑無法讀取。':'')+(report.saved===false?'本次基準未儲存。':'')+'</span>'+
+ (list.length>3?'<button class="flat push" data-expand>'+(expanded?'收起':'查看前 '+list.length+' 筆')+'</button>':'')+'</div>'
+}
+
+function scan(){
+ if(working)return
+ working=true;scanned=false;chosen.clear();notice='';paintClean();send('scan')
+}
+function cacheResult(r){
+ choices=r.items.sort((a,b)=>Number(!!a.lock)-Number(!!b.lock)||b.size-a.size)
+ chosen.clear();working=false;scanned=true;cacheFree=r.free
+ notice=r.total?'已清除 '+r.done+' 項。'+(r.total>r.done?'有 '+(r.total-r.done)+' 項未完整清除，可能在使用中或內容已變動。':'')+'目前可用 '+size(r.free)+'。':''
+ if(page==='clean')paintClean()
+}
+function cancelClean(){working=false;if(page==='clean')paintClean()}
+function paintClean(){
+ const ready=choices.filter(c=>!c.lock),locked=choices.filter(c=>c.lock)
+ const item=c=>'<label class="row clean">'+(c.lock?'<span class="muted" style="width:24px;text-align:center">—</span>':'<input type="checkbox" data-choice="'+c.id+'" '+(chosen.has(c.id)?'checked ':'')+(working?'disabled':'')+'>')+'<span class="title"><b>'+esc(c.name)+'</b><small class="clip" title="~/'+esc(c.path)+'">~/'+esc(c.path)+'</small></span><small>'+esc(c.lock)+'</small><span>'+size(c.size)+'</span></label>'
+ $('view').innerHTML='<div class="sectionHead"><div><span class="kicker">STORAGE</span><h1>清理空間</h1></div><div class="flex"><span class="green">可用 '+size(cacheFree||d.free||0)+'</span><button data-scan '+(working||measuring?'disabled':'')+'>重新掃描</button></div></div>'+growthHTML()+
+ (notice?'<p class="green">'+esc(notice)+'</p>':'')+
+ (!scanned?'<div class="empty">正在掃描快取大小…</div>':
+ '<div class="bar"><h2>可清除的快取</h2><small>約 '+size(sum(ready,'size'))+'</small></div><small>清除後可能需要重新下載或編譯。</small>'+
+ (ready.map(item).join('')||'<div class="empty">目前沒有可清除的項目。</div>')+
+ (locked.length?'<div class="bar"><h2>暫時保留</h2><small>結束相關程式後可重新掃描</small></div>'+locked.map(item).join(''):'')+
+ '<div class="flex sticky"><span id="total"></span><button id="clear" class="primary push" data-clear>確認選擇…</button></div>')
+ if(scanned)total()
+}
+function total(){
+ const items=choices.filter(c=>!c.lock&&chosen.has(c.id))
+ $('total').textContent='已選 '+items.length+' 項　約 '+size(sum(items,'size'))
+ $('clear').disabled=working||!items.length
+}
+function go(dest){
+ if(paused&&dest!=='detail'&&dest!=='work'){paused=false;$('pause').textContent='暫停'}
+ if(dest==='home'||dest==='clean'){paused=false;$('pause').textContent='暫停'}
+ page=dest
+ for(const b of document.querySelectorAll('#nav button'))b.classList.toggle('on',b.dataset.page===(page==='detail'||page==='log'?back:page))
+ if(page==='clean'){$('filter').style.display='none';requestGrowth();if(working)paintClean();else scan()}
+ render();window.scrollTo(0,0)
+}
+function click(e){
+ const b=e.target.closest('button')
+ if(!b||!d)return
+ const a=b.dataset
+ if(a.page){if(a.page==='log'&&page==='work')back='work';else if(a.page==='log')back='home';if(a.page==='work'&&page==='home'){$('scope').value='chat';$('query').value='';$('project').value='';$('sort').value='auto'}go(a.page)}
+ else if(a.id){back=page;selected=a.id;go('detail')}
+ else if(a.chat)send(a.chat)
+ else if(a.rank){$('scope').value='mac';$('sort').value=a.rank;$('query').value='';go('work')}
+ else if('scan' in a){requestGrowth(true);scan()}
+ else if(a.metric){metric=a.metric;expanded=false;paintClean()}
+ else if('expand' in a){expanded=!expanded;paintClean()}
+ else if(a.reveal)send('reveal:'+a.reveal)
+ else if('clear' in a&&!working&&chosen.size){working=true;paintClean();send([...chosen])}
+}
+$('logLink').onclick=click;$('nav').onclick=click;$('view').onclick=click
+$('view').onchange=e=>{
+ if(e.target.dataset.choice===undefined||working)return
+ const i=Number(e.target.dataset.choice)
+ if(!choices.some(c=>c.id===i&&!c.lock))return
+ if(e.target.checked)chosen.add(i);else chosen.delete(i);total()
+}
+for(const id of ['scope','sort','project'])$(id).onchange=render
+$('query').oninput=render
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'繼續':'暫停';$('live').textContent=paused?'畫面已暫停':'正在更新'}
+</script></html>
