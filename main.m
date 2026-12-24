@@ -1,3 +1,4 @@
+#import <JavaScriptCore/JavaScriptCore.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <sqlite3.h>
@@ -298,6 +299,15 @@ static NSDictionary *sample(void){
 -(void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message {
     if(!message.frameInfo.isMainFrame||!message.frameInfo.request.URL.isFileURL)return;
     id body=message.body;
+    if([body isKindOfClass:NSDictionary.class]){
+        NSString *text=body[@"copyReport"];
+        if(![text isKindOfClass:NSString.class]||!text.length||text.length>64000)return;
+        NSPasteboard *board=NSPasteboard.generalPasteboard;
+        [board clearContents];
+        BOOL ok=[board setString:text forType:NSPasteboardTypeString];
+        [self.web evaluateJavaScript:ok?@"copyResult(true)":@"copyResult(false)" completionHandler:nil];
+        return;
+    }
     if([body isKindOfClass:NSString.class]){
         if([body isEqual:@"growth"]||[body isEqual:@"refreshGrowth"]){[self scanGrowth:[body isEqual:@"refreshGrowth"]];return;}
         if([body hasPrefix:@"reveal:"]){[self revealGrowth:[body substringFromIndex:7]];return;}
@@ -449,9 +459,47 @@ static NSDictionary *sample(void){
     }});
 }
 @end
+// Run the dashboard's diagnostic rules without starting NSApplication.
+static int printReport(BOOL json) {
+    NSURL *url=[NSBundle.mainBundle URLForResource:@"report" withExtension:@"js"];
+    NSString *source=url?[NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil]:nil;
+    JSContext *context=[JSContext new];
+    if(source)[context evaluateScript:source];
+    if(!source||context.exception||context[@"cliReport"].isUndefined)return 1;
+
+    NSMutableArray *window=[NSMutableArray array];
+    sample();
+    for(int i=0;i<5;i++){@autoreleasepool{
+        sleep(1);
+        NSDictionary *snapshot=sample();
+        if(![snapshot[@"valid"] boolValue])[window removeAllObjects];
+        [window addObject:snapshot];
+    }}
+    NSData *data=[NSJSONSerialization dataWithJSONObject:window options:0 error:nil];
+    if(!data)return 1;
+    NSString *input=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+    JSValue *output=[context[@"cliReport"] callWithArguments:@[input,str(getenv("CODEX_THREAD_ID")).lowercaseString,@(json)]];
+    if(context.exception||!output.isString)return 1;
+    puts(output.toString.UTF8String);
+    return 0;
+}
+
 int main(int argc,char **argv){@autoreleasepool{
     records=[NSMutableDictionary new];
-    if(argc>1&&!strcmp(argv[1],"--sample")){
+    if(argc>1&&(!strncmp(argv[1],"--",2)||!strcmp(argv[1],"-h"))){
+        if(argc==2&&(!strcmp(argv[1],"--json")||!strcmp(argv[1],"--status"))){
+            int rc=printReport(!strcmp(argv[1],"--json"));
+            if(rc)fputs("Unable to generate report. Check the app bundle.\n",stderr);
+            return rc;
+        }
+        if(argc!=2||strcmp(argv[1],"--sample")){
+            BOOL help=argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"));
+            fputs("Sharingan [--status | --json | --help]\n"
+                  "  --status  本機診斷摘要（約 5 秒）\n"
+                  "  --json    Read-only redacted JSON v1 (about 5 seconds)\n"
+                  "  --sample  Private raw diagnostics. Contains sensitive data. Do not share.\n",help?stdout:stderr);
+            return help?0:64;
+        }
         sample();sleep(1);NSData *d=[NSJSONSerialization dataWithJSONObject:sample() options:0 error:nil];
         fwrite(d.bytes,1,d.length,stdout);return 0;
     }

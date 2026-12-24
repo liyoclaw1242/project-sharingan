@@ -3,6 +3,7 @@ const nodes={},messages=[]
 const document={getElementById:id=>nodes[id]??={value:'',style:{}},querySelectorAll:()=>[]}
 const window={scrollTo(){},webkit:{messageHandlers:{monitor:{postMessage:x=>messages.push(x)}}}}
 const ctx=vm.createContext({document,window}),run=code=>vm.runInContext(code,ctx)
+run(fs.readFileSync("report.js","utf8"))
 run(fs.readFileSync('index.html','utf8').split('<script>')[1].split('</script>')[0])
 const id=require('node:crypto').randomUUID()
 const p={name:'Python',pid:80,birth:10,ppid:1,id,cpu:45,mem:1024,cwd:'/tmp/A',group:'Codex'}
@@ -80,3 +81,40 @@ ctx.go('home');assert.match(html(),/class="readings"/);assert.match(html(),/aria
 click({rank:'mem'});assert.equal(nodes.sort.value,'mem');assert.equal(nodes.scope.value,'mac')
 click({page:'log'});assert.match(html(),/返回工作清單/)
 console.log('PASS workspace filters, overview gauges and pressure navigation')
+
+// Human and machine exports must describe the same frozen, redacted snapshot.
+ctx.go('home')
+const privateSample={...d,host:'private-host',ps:[p,{...p,pid:82},{...q,name:'private-tool'}]}
+ctx.update({...privateSample,valid:false})
+ctx.update(privateSample)
+click({page:'report'})
+assert.match(html(),/負載正常/)
+const frozen=html()
+ctx.update({...privateSample,pressure:4,free:10})
+assert.equal(html(),frozen)
+for(const copy of ['text','json']){
+ click({copy})
+ const result=messages.pop().copyReport
+ for(const secret of [id,p.cwd,'private-host','private-tool','<demo>','Python'])assert(!result.includes(secret))
+ if(copy==='text')assert.match(result,/負載正常/)
+ else {
+  const report=JSON.parse(result)
+  assert.equal(report.schema_version,1)
+  assert.equal(report.reason,'normal')
+  assert.equal(report.codex.self,null)
+  assert.equal(report.top_cpu.cpu_avg_pct,90)
+ }
+}
+click({refresh:''})
+assert.match(html(),/記憶體吃緊/)
+click({copy:'json'})
+assert.equal(JSON.parse(messages.pop().copyReport).reason,'memory_pressure')
+click({page:'home'})
+assert.match(html(),/先別啟動新任務/)
+const self=ctx.makeReport([privateSample],id).codex.self
+assert.equal(self.memory_bytes,2048)
+assert.equal(self.process_count,2)
+assert.equal(ctx.makeReport([{...d,error:true}]).codex.quiet_threads,null)
+assert.equal(ctx.makeReport([{...d,valid:false}]).top_cpu,null)
+assert.equal(ctx.makeReport(Array(5).fill({...d,cpu:80})).recommended_action,'defer_work')
+console.log('PASS snapshot freeze, redaction, self attribution and shared priority')

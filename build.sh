@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 app="Sharingan.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
-clang -Wall -O2 -fobjc-arc -framework Cocoa -framework WebKit -lsqlite3 main.m -o "$app/MacOS/Sharingan"
+clang -Wall -O2 -fobjc-arc -framework Cocoa -framework WebKit -framework JavaScriptCore -lsqlite3 main.m -o "$app/MacOS/Sharingan"
 icons=$(mktemp -d)
 setdir="$icons/Sharingan.iconset"
 mkdir "$setdir"
@@ -18,7 +18,7 @@ iconutil -c icns "$setdir" -o "$app/Resources/Sharingan.icns"
 cp "$setdir/icon_128x128.png" "$app/Resources/Brand.png"
 rm "$setdir"/*.png
 rmdir "$setdir" "$icons"
-cp index.html theme.css "$app/Resources/"
+cp index.html report.js theme.css "$app/Resources/"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -26,7 +26,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>寫輪眼</string>
 <key>CFBundleExecutable</key><string>Sharingan</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>CFBundleIconFile</key><string>Sharingan.icns</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

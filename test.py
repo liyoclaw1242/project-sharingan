@@ -17,3 +17,16 @@ with subprocess.Popen([sys.executable,'-c',child],env=env,stdout=subprocess.PIPE
 d=json.loads(subprocess.check_output([app,'--sample']))
 assert not any(r['id']==tid for r in d['ps'])
 print('PASS exit')
+
+# The CLI itself must never count as the caller's workload.
+with subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'],env=env) as worker:
+    try:
+        output=subprocess.check_output([app,'--json'],env=env,timeout=20)
+        report=json.loads(output)
+        assert report['schema_version']==1 and report['sample_count']==5
+        assert tid.encode() not in output and str(Path.home()).encode() not in output
+        assert report['codex']['self']['process_count']==1
+    finally:
+        worker.terminate()
+assert subprocess.run([app,'--bad-flag'],capture_output=True).returncode==64
+print('PASS redacted JSON, caller attribution and invalid arguments')

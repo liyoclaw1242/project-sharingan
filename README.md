@@ -11,6 +11,38 @@ macOS 本機工作監控工具，可查看系統負載、Codex 對話的本機�
 open Sharingan.app
 ```
 
+## 快速診斷
+
+在「總覽」底部開啟「診斷摘要」。第一行是下一步，後面列出系統負載、可定位的 Codex 對話數與用量最高的類別。按「更新快照」才會換成最新資料，方便讀完後複製同一份內容。
+
+| 需求 | 面板 | 終端機 |
+| --- | --- | --- |
+| 快速讀懂負載 | 複製摘要 | `--status` |
+| 交給 Agent 判讀 | 複製 Agent JSON | `--json` |
+
+```sh
+app="$HOME/Applications/Sharingan.app/Contents/MacOS/Sharingan"
+"$app" --status
+"$app" --json
+```
+
+從原始碼建置後可將第一行改為 `app=./Sharingan.app/Contents/MacOS/Sharingan`。兩個指令都唯讀，約需 5 秒，不會啟動視窗、終止工作或清理快取。面板取最近最多 15 筆，指令獨立取樣 5 次，時間不同時判斷可能不同。複製或輸出的摘要會保留時間、硬體用量和固定的工作類別，省略對話標題、專案名稱、電腦名稱、路徑、PID 和對話 ID。要找出具體工作，請回到本機工作清單。
+
+### Agent 讀取方式
+
+`--json` 成功時 stdout 只有一個 JSON 物件。結束碼 0 表示產生報告成功，1 表示產生失敗，64 表示參數錯誤。先核對 `schema_version` 為 1，再讀取以下欄位。
+
+| 欄位 | 意義 |
+| --- | --- |
+| `severity` | `ok`、`attention`、`critical` 或 `unknown` |
+| `reason`、`recommended_action` | 優先處理的原因與建議，例如 `high_cpu` 和 `defer_work`。完整對照在 report.js 的 guidance |
+| `sampled_at`、`sample_count` | UTC 快照時間及樣本數 |
+| `system` | 全機 CPU 百分比、核心數、記憶體壓力、實體記憶體、交換空間與可用磁碟位元組 |
+| `codex` | 索引是否可讀、有可歸屬程序的對話數、待確認數，以及呼叫端對話的用量 self |
+| `top_cpu`、`top_memory` | 分別按平均 CPU 和當前記憶體排名。每核心為 100%，memory_bytes 單位為位元組 |
+
+`codex.self` 需要呼叫端帶有 CODEX_THREAD_ID，且可對應到其他本機程序。面板複製的 JSON 沒有呼叫端。無法確認時傳回 `null`，不代表零用量。用量最高的類別只能提供排查線索。Agent 不應據此自動結束程序或刪除檔案。
+
 ## 版本管理與隱私
 
 新複製的工作目錄可執行以下指令啟用提交前檢查。需要 Python 3。檢查只涵蓋部分常見機密格式，請另外核對暫存區，避免提交個人資料、實機報表和對話截圖。
