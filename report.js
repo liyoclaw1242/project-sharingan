@@ -13,16 +13,47 @@ function diagnose(win){
  const cooling=last.pressure===1&&win.slice(-6).some(s=>s.pressure>=2)
  return {avg,topCPU,topMem,cpu,memory,cooling,level:Math.max(cpu,memory)}
 }
-// Separate visible and automated Chrome instances by root process identity.
+// Keep separate Chrome instances independent, even if one starts another.
+// Only Chrome helpers belong to the nearest root. A renderer is not a tab.
 function browsers(ps,avg){
  const roots=ps.filter(p=>p.name==='Google Chrome')
+ if(!roots.length)return []
+ const byPID=new Map(ps.map(p=>[p.pid,p]))
+ const groups=new Map(roots.map(p=>[p.pid,[p]]))
+ for(const p of ps){
+  if(!p.name.startsWith('Google Chrome Helper'))continue
+  let child=p
+  for(let depth=0;depth<32;depth++){
+   const parent=byPID.get(child.ppid)
+   if(!parent||parent.birth>child.birth)break
+   if(groups.has(parent.pid)){groups.get(parent.pid).push(p);break}
+   if(!parent.name.startsWith('Google Chrome Helper'))break
+   child=parent
+  }
+ }
  return roots.map(root=>{
-  const members=ps.filter(p=>p.pid===root.pid||p.ppid===root.pid)
-  members.sort((a,b)=>b.mem-a.mem)
-  return {id:'browser'+identity(root),title:root.name,browser:true,
-    label:'主程序 '+root.pid+' · '+members.length+' 個程序',ps:members,mem:sum(members,'mem'),
-    cpu:sum(members,'cpu'),avg:members.reduce((s,p)=>s+(avg.get(identity(p))||0),0)}
+  const members=groups.get(root.pid).sort((a,b)=>b.mem-a.mem)
+  const source=root.id?'codex':root.group==='Orca / Claude'?'orca':root.group==='Codex'?'codex_shared':root.automated?'automated':'unmarked'
+  return {id:'browser'+identity(root),title:root.name,browser:true,root,source,
+   label:'主程序 '+root.pid+' · '+members.length+' 個程序',ps:members,mem:sum(members,'mem'),
+   cpu:sum(members,'cpu'),avg:members.reduce((s,p)=>s+(avg.get(identity(p))||0),0)}
  })
+}
+const chromeLabels={browser:'主程序',renderer:'網頁渲染',gpu:'GPU',extension:'擴充功能',other:'其他服務'}
+function chromeKind(p){
+ if(p.name==='Google Chrome')return 'browser'
+ return ['renderer','gpu','extension'].includes(p.chromeRole)?p.chromeRole:'other'
+}
+function chromeSummary(chrome,valid){
+ const members=chrome.flatMap(t=>t.ps)
+ const roles={}
+ for(const role of Object.keys(chromeLabels)){
+  const rows=members.filter(p=>chromeKind(p)===role)
+  roles[role]={process_count:rows.length,memory_bytes:sum(rows,'mem'),cpu_pct:valid?Number(sum(rows,'cpu').toFixed(1)):null}
+ }
+ return {instance_count:chrome.length,process_count:members.length,memory_bytes:sum(chrome,'mem'),
+  cpu_pct:valid?Number(sum(chrome,'cpu').toFixed(1)):null,
+  automation_marked:chrome.filter(t=>t.source!=='unmarked').length,roles}
 }
 function analyze(d,diagnosis,now,seen=new Map()){
  const by=new Map(d.threads.map(t=>[t.id,{...t,ps:[]}]))
@@ -113,7 +144,7 @@ function summarizeJob(t,valid){
 }
 function makeReport(win,caller='',time=Date.now()){
  const d=win.at(-1),diag=diagnose(win)
- const {reason,top,quiet,visible}=analyze(d,diag,time)
+ const {reason,top,quiet,visible,chrome}=analyze(d,diag,time)
  const active=visible.filter(t=>t.ps.length)
  const valid=d.valid!==false
  const severity=diag.level===2?'critical':reason==='normal'?'ok':
@@ -126,6 +157,7 @@ function makeReport(win,caller='',time=Date.now()){
    ram_bytes:d.ram,swap_bytes:d.swap,free_disk_bytes:d.free??null},
   codex:{index_available:!d.error,local_threads:active.length,quiet_threads:d.error?null:quiet.length,
    self:summarizeJob(active.find(t=>t.id===caller),valid)},
+  chrome:chromeSummary(chrome,valid),
   top_cpu:valid?summarizeJob(top('avg'),valid):null,
   top_memory:summarizeJob(top('mem'),valid)
  }
@@ -142,6 +174,7 @@ function humanReport(r){
   'Codex 本機有程序的對話 '+c.local_threads+' 筆　'+(c.index_available?'待確認 '+c.quiet_threads+' 筆':'對話索引無法更新'),
   ''
  ]
+ if(r.chrome.instance_count)lines.push('Chrome　'+r.chrome.process_count+' 個程序　'+size(r.chrome.memory_bytes)+'（網頁渲染 '+size(r.chrome.roles.renderer.memory_bytes)+'）')
  if(r.top_cpu)lines.push('平均 CPU 最高　'+kinds[r.top_cpu.kind]+' '+pct(r.top_cpu.cpu_avg_pct)+'（每核心 100%）')
  if(r.top_memory)lines.push('記憶體最高　'+kinds[r.top_memory.kind]+' '+size(r.top_memory.memory_bytes))
  if(c.self)lines.push('呼叫端對話　'+c.self.process_count+' 個程序　'+size(c.self.memory_bytes))

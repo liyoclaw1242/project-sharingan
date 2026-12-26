@@ -11,7 +11,8 @@ static NSString *str(const char *s){ return s ? [NSString stringWithUTF8String:s
 #import "Cache.h"
 #import "Growth.h"
 #import "Status.h"
-static NSString *tag(int pid){
+#import "Chrome.h"
+static NSString *tag(int pid,ChromeFlags *flags){
     int mib[]={CTL_KERN,KERN_PROCARGS2,pid},argc;
     static char buf[1024*1024];
     size_t n=sizeof buf;
@@ -24,7 +25,7 @@ static NSString *tag(int pid){
     while(p<end){
         char *q=memchr(p,0,end-p);
         if(!q)break;
-        if(argc>0)argc--;
+        if(argc>0){if(flags)chromeFlag(flags,p);argc--;}
         else if(q-p==52 && !memcmp(p,"CODEX_THREAD_ID=",16)){
             NSString *s=str(p+16);
             if([[NSUUID alloc]initWithUUIDString:s])return s.lowercaseString;
@@ -148,11 +149,18 @@ static NSDictionary *sample(void){
         // PA_SUSP can remain set after SIGCONT. Require a stalled CPU clock as well.
         BOOL flagged=mine && (b.pbi_flags & PROC_FLAG_PA_SUSP);
         int still=flagged && prior && valid && ticks==base ? [prior[@"still"] intValue]+1 : 0;
-        NSString *own=prior[@"own"]?: (mine?tag(pid):@"");
+        BOOL chrome=[name hasPrefix:@"Google Chrome"];
+        ChromeFlags flags={0};
+        NSString *own=prior[@"own"]?: (mine?tag(pid,chrome?&flags:NULL):@"");
         NSString *group=@"";
         if([name.lowercaseString hasPrefix:@"codex"])group=@"Codex";
         if([name hasPrefix:@"Orca"]||[name.lowercaseString hasPrefix:@"claude"])group=@"Orca / Claude";
         all[@(pid)]=[@{@"still":@(still),@"pid":@(pid),@"ppid":@(b.pbi_ppid),@"name":name,@"birth":@(r.ri_proc_start_abstime),@"ticks":@(ticks),@"cpu":@(cpu),@"mem":@(r.ri_phys_footprint),@"own":own,@"id":own.length?own:prior[@"id"]?:@"",@"group":group,@"mine":@(mine)} mutableCopy];
+        if(chrome){
+            NSMutableDictionary *entry=all[@(pid)];
+            entry[@"chromeRole"]=prior[@"chromeRole"]?:chromeRole(flags);
+            entry[@"automated"]=prior[@"automated"]?:@(flags.automated);
+        }
     }
     NSMutableArray *rows=[NSMutableArray new];
     for(NSMutableDictionary *m in all.allValues){
@@ -200,7 +208,7 @@ static NSDictionary *sample(void){
         if([app.executableURL.path isEqual:@"/Applications/Orca.app/Contents/MacOS/Orca"]&&!app.terminated)return app;
     return nil;
 }
--(void)orcaNotice:(NSString *)text {
+-(void)monitorNotice:(NSString *)text {
     [self show];
     NSAlert *alert=[NSAlert new];alert.messageText=text;
     [alert beginSheetModalForWindow:self.window completionHandler:nil];
@@ -208,7 +216,7 @@ static NSDictionary *sample(void){
 -(void)openOrca {
     NSURL *url=[NSURL fileURLWithPath:@"/Applications/Orca.app"];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:^(NSRunningApplication *app,NSError *error){
-        if(error)dispatch_async(dispatch_get_main_queue(),^{[self orcaNotice:@"無法開啟 Orca，請確認應用程式仍在「應用程式」資料夾。"];});
+        if(error)dispatch_async(dispatch_get_main_queue(),^{[self monitorNotice:@"無法開啟 Orca，請確認應用程式仍在「應用程式」資料夾。"];});
     }];
 }
 -(BOOL)resumeIfPaused:(NSRunningApplication *)app {
@@ -222,7 +230,7 @@ static NSDictionary *sample(void){
 -(void)resumeOrca {
     if(self.restarting)return;
     NSRunningApplication *app=[self orcaApp];
-    if(app&&![self resumeIfPaused:app]){[self orcaNotice:@"無法確認 Orca 程序，未執行恢復。"];return;}
+    if(app&&![self resumeIfPaused:app]){[self monitorNotice:@"無法確認 Orca 程序，未執行恢復。"];return;}
     [self openOrca];
 }
 -(void)restartOrca {
@@ -237,14 +245,14 @@ static NSDictionary *sample(void){
     [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
         if(r!=NSAlertSecondButtonReturn)return;
         if(app.terminated){[self openOrca];return;}
-        if(![self resumeIfPaused:app]||![app terminate]){[self orcaNotice:@"Orca 未接受結束要求。已保留現有工作階段。"];return;}
+        if(![self resumeIfPaused:app]||![app terminate]){[self monitorNotice:@"Orca 未接受結束要求。已保留現有工作階段。"];return;}
         self.restarting=YES;
         NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:30];
         [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer){
             if(!app.terminated&&deadline.timeIntervalSinceNow>0)return;
             [timer invalidate];self.restarting=NO;
             if(app.terminated)[self openOrca];
-            else [self orcaNotice:@"Orca 仍未退出。請查看是否有待確認的視窗，寫輪眼未強制結束程序。"];
+            else [self monitorNotice:@"Orca 仍未退出。請查看是否有待確認的視窗，寫輪眼未強制結束程序。"];
         }];
     }];
 }
@@ -296,10 +304,43 @@ static NSDictionary *sample(void){
         });
     });
 }
+// Never start a browser or terminate a helper. Match the same live app again
+// after confirmation so a replacement process cannot receive a stale request.
+-(void)chromeAction:(NSDictionary *)request {
+    NSNumber *pid=request[@"chromePID"];
+    NSString *action=request[@"action"];
+    if(![pid isKindOfClass:NSNumber.class]||![action isKindOfClass:NSString.class])return;
+    struct rusage_info_v4 usage={};
+    if(pid.intValue<=1||proc_pid_rusage(pid.intValue,RUSAGE_INFO_V4,(void *)&usage)||
+       ![request[@"birth"] isEqual:@(usage.ri_proc_start_abstime).stringValue])return;
+    NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
+    if(![app.bundleIdentifier isEqual:@"com.google.Chrome"]||app.terminated||
+       ![app.executableURL.lastPathComponent isEqual:@"Google Chrome"])return;
+    if([action isEqual:@"focus"]||[action isEqual:@"tabs"]){
+        if([action isEqual:@"tabs"]){
+            NSPasteboard *board=NSPasteboard.generalPasteboard;
+            [board clearContents];
+            [board setString:@"chrome://discards/" forType:NSPasteboardTypeString];
+        }
+        [app activateWithOptions:0];
+        return;
+    }
+    if(![action isEqual:@"quit"]||self.window.attachedSheet)return;
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=@"結束這個 Chrome 實例？";
+    alert.informativeText=[NSString stringWithFormat:@"主程序 PID %d 的所有視窗都會關閉，代理工作、表單和下載可能中斷。請先儲存。只會要求正常結束，不會強制終止或清除資料。",pid.intValue];
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"結束 Chrome"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice){
+        if(choice==NSAlertSecondButtonReturn&&!app.terminated&&![app terminate])
+            [self monitorNotice:@"Chrome 沒有接受結束要求，請切到 Chrome 確認。"];
+    }];
+}
 -(void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message {
     if(!message.frameInfo.isMainFrame||!message.frameInfo.request.URL.isFileURL)return;
     id body=message.body;
     if([body isKindOfClass:NSDictionary.class]){
+        if(body[@"chromePID"]){[self chromeAction:body];return;}
         NSString *text=body[@"copyReport"];
         if(![text isKindOfClass:NSString.class]||!text.length||text.length>64000)return;
         NSPasteboard *board=NSPasteboard.generalPasteboard;

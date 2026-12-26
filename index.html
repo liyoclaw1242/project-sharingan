@@ -2,7 +2,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'">
 <link rel="stylesheet" href="theme.css">
 <header><div class="flex brand"><i class="plume" aria-hidden="true"></i><div><b>寫輪眼</b><span>SHARINGAN</span></div></div>
-<nav id="nav"><button data-page="home" class="on">總覽</button><button data-page="work">工作清單</button><button data-page="clean">清理空間</button></nav><span id="live">正在連線</span></header>
+<nav id="nav"><button data-page="home" class="on">總覽</button><button data-page="work">工作清單</button><button data-page="chrome">Chrome</button><button data-page="clean">清理空間</button></nav><span id="live">正在連線</span></header>
 <main>
 <div id="filter"><div class="sectionHead"><div><span class="kicker">ACTIVITY</span><h1>工作清單</h1></div><button class="flat" data-page="log" id="logLink">壓力紀錄 ›</button></div><div class="tool">
 <select id="scope" aria-label="工作類型"><option value="chat">專案與對話</option><option value="shared">Codex 共用</option><option value="orca">Orca / Claude</option><option value="mac">全機程序</option><option value="dirs">同目錄未歸屬</option><option value="review">內部審查</option></select>
@@ -11,6 +11,7 @@
 <input id="query" class="push" placeholder="搜尋名稱、路徑、PID"><button id="pause">暫停</button></div></div>
 <div id="view">正在讀取 Mac 狀態…</div></main>
 <script src="report.js"></script>
+<script src="chrome.js"></script>
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const stamp=t=>new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
@@ -28,6 +29,7 @@ function update(s,visible=true){
  samples.push(s);if(samples.length>15)samples.shift()
  history.push(s.cpu);if(history.length>60)history.shift()
  const result=diagnose(samples)
+ rememberChrome(s,time)
  for(const p of s.ps)if(p.id)seen.set(p.id,{...p,at:time})
  for(const [k,p] of seen)if(time-p.at>600000)seen.delete(k)
  const alert=[result.cpu,result.memory].join('/')
@@ -48,6 +50,7 @@ function render(){
 
  const view=$('view')
  $('filter').style.display=page==='work'?'block':'none'
+ if(page==='chrome'){view.innerHTML=chromePanel(browsers(d.ps,diagnosis.avg));return}
  if(page==='report'){
   if(!brief){
    brief=makeReport(snapshotWindow,'',now)
@@ -61,11 +64,11 @@ function render(){
  const {chats,chrome,processes,visible,current,groups,stalled,quiet,shared,orca,amb,top,disk,pressure,reason}=analyze(d,diagnosis,now,seen)
  if(page==='detail'){
   const t=[...chats,...chrome,...processes].find(t=>t.id===selected)
-  const wrapper='<button class="flat back" data-page="'+back+'">‹　返回'+(back==='home'?'總覽':'工作清單')+'</button>'
+  const wrapper='<button class="flat back" data-page="'+back+'">‹　返回'+(back==='home'?'總覽':back==='chrome'?'Chrome':'工作清單')+'</button>'
   if(!t){view.innerHTML=wrapper+'<div class="empty">目前未再觀測到這個項目。</div>';return}
   const id=t.proc?t.ps[0].id:t.id
   view.innerHTML=wrapper+'<div class="bar"><h2>'+esc(t.label)+'</h2>'+openChat(id)+'</div><div id="details" class="info"></div><p class="hint">CPU 100% 代表一個核心。工作目錄只反映本機位置，無法確認遠端推論位置。</p>'
-  detail(t);return
+  detail(t);if(t.browser)$('details').innerHTML+='<button class="primary" data-page="chrome">Chrome 監控 ›</button>';return
  }
  if(page==='log'){
   view.innerHTML='<button class="flat back" data-page="'+back+'">‹　返回'+(back==='work'?'工作清單':'總覽')+'</button><div class="sectionHead"><div><span class="kicker">HISTORY</span><h1>壓力紀錄</h1></div><small>本次啟動 · 最多 20 筆</small></div>'+(events.map(x=>'<div class="log">'+esc(x)+'</div>').join('')||'<div class="empty">尚無持續高 CPU 或記憶體壓力紀錄。</div>');return
@@ -156,7 +159,7 @@ function detail(t){
  if(!t){el.textContent='請選擇其他分頁或調整搜尋條件。';return}
  let h='<strong>'+esc(t.title)+'</strong>　<small>'+esc(t.proc?(byTitle(t.ps[0].id)||t.group||'本機'):t.browser?t.label:t.amb?'僅目錄吻合，不計入對話用量':t.id)+'</small>'
  if(!t.proc&&t.ps.length)h+='<br>合計用量　CPU '+pct(t.cpu)+'　記憶體 '+size(t.mem)
- if(t.browser)h+='<br>包含主程序與直接子程序。記憶體含壓縮或換出的部分，無法直接換算成目前使用的 RAM。'
+ if(t.browser)h+='<br>包含主程序與所屬 Chrome 輔助程序。記憶體含壓縮或換出的部分，無法直接換算成目前使用的 RAM。'
  if(!t.proc&&!t.browser)h+='<br>專案目錄　<code>'+esc(t.dir)+'</code>'+(t.parent?'<br>上層對話　'+esc(t.parentName||t.parent):'')
  if(t.silent)h+='<br><span class="gold">請回到對話查看是否需要確認或輸入。最後事件距今 '+ago(now-t.activity)+'。</span>'
  if(t.last?.start)h+='<br>回合開始　'+stamp(t.last.start)+'　<small>距今 '+ago(now-Date.parse(t.last.start))+'</small>'
@@ -249,6 +252,7 @@ function click(e){
  else if(a.copy&&brief)send({copyReport:a.copy==='json'?JSON.stringify(brief):humanReport(brief)})
  else if(a.id){back=page;selected=a.id;go('detail')}
  else if(a.chat)send(a.chat)
+ else if(page==='chrome')browserClick(a)
  else if(a.rank){$('scope').value='mac';$('sort').value=a.rank;$('query').value='';go('work')}
  else if('scan' in a){requestGrowth(true);scan()}
  else if(a.metric){metric=a.metric;expanded=false;paintClean()}

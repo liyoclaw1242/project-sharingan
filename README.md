@@ -84,7 +84,17 @@ git diff --cached
 
 執行 ./build.sh 產生本機簽署的 Sharingan.app。python3 test.py 測試本機歸屬，node test-ui.js 測試決策與介面，clang -fobjc-arc -framework Cocoa test-cache.m -o .check/test-cache && .check/test-cache 測試暫存目錄內的刪除邊界。請先執行 `mkdir -p .check`。介面測試需要 Node.js 18 以上，本機整合測試需要 Python 3 及相容的 Codex 本機索引。--sample 診斷輸出含標題和路徑，請勿公開。
 
-首頁會將每個 Google Chrome 主程序及其直接子程序合計，點開可看 PID 明細。記憶體足跡可能包含已壓縮或換出的頁面。若 macOS 設有資源不足暫停標記，且主程序的 CPU 時間連續三次取樣未前進，顯示疑似暫停。這是提示，閒置程式也可能符合，實際狀態以能否操作為準。
+## Chrome 監控
+
+「Chrome」頁依主程序分開計算 Google Chrome 與所屬的輔助程序。點類別篩選，點 CPU 或記憶體排序，點列查看 PID。主程序有 Codex、Orca / Claude 或自動化啟動標記時會標出，沒有標記的實例仍可能由代理操作。共用瀏覽器無法精確拆成個別代理。
+
+同一渲染程序連續 5 分鐘每次 CPU 取樣均低於 1%，且目前占用至少 256 MiB 時會提示。中斷取樣超過 6 秒便重新計時。這不代表分頁真的閒置。程序與分頁可能多對多，請在 Chrome「更多工具 → 工作管理員」用程序 ID 核對。寫輪眼不讀取分頁標題或瀏覽紀錄。
+
+選定一個實例後，「複製休眠頁網址並切換」會將 `chrome://discards/` 放入剪貼簿並切換到該 Chrome。開新分頁貼上，依最後活動時間檢查，確認沒有通話、下載和未儲存資料後，使用 Chrome 提供的 Discard 操作。重訪時會重新載入。「正常結束」需另行確認，將關閉該主程序的所有視窗，不會強制終止。沒有 Chrome 時不會自動開啟。
+
+`--json` 的 chrome 欄位提供實例數、程序數、記憶體足跡、CPU、具代理或自動化標記的實例數及各類別合計。若 Chrome 屬於 Codex 對話，兩者數據會重疊，請勿加總。測試可執行 `clang -fobjc-arc -framework Cocoa test-chrome.m -o .check/test-chrome && .check/test-chrome`。
+
+記憶體足跡可能包含已壓縮或換出的頁面。若 macOS 設有資源不足暫停標記，且主程序的 CPU 時間連續三次取樣未前進，顯示疑似暫停。這是提示，閒置程式也可能符合，實際狀態以能否操作為準。
 
 ## Orca
 
