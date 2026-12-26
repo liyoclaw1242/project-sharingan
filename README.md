@@ -104,3 +104,29 @@ git diff --cached
 左鍵開啟面板，右鍵或 Control 點擊可查看詳細數值。「選單列顯示」也能從寫輪眼的應用程式選單開啟。預設顯示全機 CPU、記憶體壓力、剩餘磁碟空間。可按需要開關各項，另可加入交換空間及有本機程序的 Codex 對話數。同一對話的子程序只算一次，並非全部進行中回合。選單列的 G 使用 GiB，設定保存於本機。隱藏所有數值時仍會顯示眼睛或警示。警示時可用滑鼠停留查看詳細數值。
 
 建置用圖示為 Assets/AppIcon.png，build.sh 以 sips 和 iconutil 產生各尺寸圖示。測試使用 clang -fobjc-arc -framework Cocoa test-status.m -o .check/test-status && .check/test-status。
+
+## 在大型任務前檢查負載
+
+先將已建置的 Sharingan.app 放在 `~/Applications`。執行以下指令會將檢查程式安裝至使用者的 Application Support，合併到 Codex 與 Claude Code 的預設個人設定，並在兩邊的全域指引加入備援步驟。安裝前請先閱讀程式碼。
+
+```sh
+python3 test-preflight.py
+python3 install-preflight.py
+/usr/bin/python3 -I "$HOME/Library/Application Support/Sharingan/preflight.py" --check
+```
+
+在 Codex CLI 的 `/hooks` 審核並信任這三個指向 Sharingan/preflight.py 的掛鉤。未信任時 Codex 會略過它們。Claude Code 請開新工作階段並用 `/hooks` 查看。若改用自訂設定目錄、禁用掛鉤或跳過個人設定，需另外確認。更新本專案後再次執行安裝指令可更新副本。執行 `python3 install-preflight.py --remove` 可移除寫輪眼掛鉤、安裝副本及全域指引中的寫輪眼段落。
+
+| 時機 | 行為 |
+| --- | --- |
+| UserPromptSubmit | 符合大型任務關鍵詞時，先讓模型看到負載和建議 |
+| SubagentStart | 向新子代理提供當前建議 |
+| PreToolUse | 檢查常見建置、測試、轉檔及代理啟動等工具。危急時拒絕這一次呼叫 |
+
+第一次查詢約 5 秒。兩套工具在同一使用者下共用 12 秒的本機摘要，僅保存時間、系統用量和負載判斷。掛鉤在記憶體中比對輸入，不記錄提示詞或命令。無法取樣時會建議保守執行，仍允許工具執行。
+
+- **暫緩**　記憶體壓力危急、可用磁碟低於 2 GiB，或寫輪眼判定 CPU 持續偏高且當下至少 90%。建議改做輕量工作，30 秒後重查一次。
+- **縮小批次**　磁碟低於 10 GiB、記憶體壓力偏高、CPU 達 75% 或寫輪眼提示持續高負載、剛恢復或大型工作時，建議一次執行一項。
+- **可開始**　建議分批執行，擴大並行前重查。
+
+縮小批次是給模型的建議，掛鉤不改寫命令、不終止既有程序、不刪除快取。文字與指令比對可能漏掉自訂腳本，也可能誤判，並未限制全機同時執行的程序數量。自訂工具由全域指引提醒模型主動檢查。
