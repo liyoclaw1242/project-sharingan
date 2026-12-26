@@ -36,3 +36,9 @@ static NSString *barTitle(NSDictionary *data,NSArray *selected){
     }
     return [parts componentsJoinedByString:@"  ·  "];
 }
+static NSAttributedString *barLabel(NSString *text){
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSForegroundColorAttributeName:NSColor.whiteColor,
+        NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium]
+    }];
+}
