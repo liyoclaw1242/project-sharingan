@@ -8,9 +8,9 @@ function diagnose(win){
  for(const s of win)for(const p of s.ps)avg.set(identity(p),(avg.get(identity(p))||0)+p.cpu/n)
  const top=score=>last.ps.reduce((a,p)=>!a||score(p)>score(a)?p:a,null)
  const topCPU=top(p=>avg.get(identity(p))),topMem=top(p=>p.mem)
- const cpu=n>=3&&win.slice(-3).every(s=>s.cpu>=90)?2:n>=5&&win.filter(s=>s.cpu>=75).length>=n*.8&&last.cpu>=75?1:0
+ const cpu=last.cpuLevel??(n>=3&&win.slice(-3).every(s=>s.cpu>=90)?2:n>=5&&win.filter(s=>s.cpu>=75).length>=n*.8&&last.cpu>=75?1:0)
  const memory=last.pressure>=4?2:last.pressure>=2?1:0
- const cooling=last.pressure===1&&win.slice(-6).some(s=>s.pressure>=2)
+ const cooling=last.cooling??(last.pressure===1&&win.slice(-6).some(s=>s.pressure>=2))
  return {avg,topCPU,topMem,cpu,memory,cooling,level:Math.max(cpu,memory)}
 }
 // Keep separate Chrome instances independent, even if one starts another.

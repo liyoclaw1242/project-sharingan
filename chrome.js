@@ -11,7 +11,7 @@ function rememberChrome(snapshot,time){
  if(snapshot.valid!==false)for(const group of roots)for(const p of group.ps){
   if(chromeKind(p)!=='renderer'||p.cpu>=1)continue
   const key=identity(p)
-  next.set(key,(time>=browserTick&&time-browserTick<=6000?quietRenderers.get(key):null)??time)
+  next.set(key,p.idleSince??(time>=browserTick&&time-browserTick<=6000?quietRenderers.get(key):null)??time)
  }
  quietRenderers=next
  browserTick=time

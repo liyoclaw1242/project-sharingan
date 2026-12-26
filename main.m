@@ -11,6 +11,7 @@ static NSString *str(const char *s){ return s ? [NSString stringWithUTF8String:s
 #import "Cache.h"
 #import "Growth.h"
 #import "Status.h"
+#import "Overview.h"
 #import "Chrome.h"
 static NSString *tag(int pid,ChromeFlags *flags){
     int mib[]={CTL_KERN,KERN_PROCARGS2,pid},argc;
@@ -114,7 +115,7 @@ static NSArray *threads(void){
 }
 static NSDictionary *previous;
 static double lastTime;
-static NSDictionary *sample(void){
+static NSDictionary *sample(BOOL detailed){
     static mach_timebase_info_data_t tb;
     if(!tb.denom)mach_timebase_info(&tb);
     double now=NSProcessInfo.processInfo.systemUptime,delta=now-lastTime;
@@ -160,6 +161,8 @@ static NSDictionary *sample(void){
             NSMutableDictionary *entry=all[@(pid)];
             entry[@"chromeRole"]=prior[@"chromeRole"]?:chromeRole(flags);
             entry[@"automated"]=prior[@"automated"]?:@(flags.automated);
+            if(valid&&cpu<1&&[entry[@"chromeRole"] isEqual:@"renderer"])
+                entry[@"idleSince"]=prior[@"idleSince"]?:@(NSDate.date.timeIntervalSince1970*1000);
         }
     }
     NSMutableArray *rows=[NSMutableArray new];
@@ -174,7 +177,7 @@ static NSDictionary *sample(void){
         }
         if([m[@"id"] length])m[@"group"]=@"Codex";
         NSMutableDictionary *row=[m mutableCopy];
-        if([m[@"mine"] boolValue])row[@"cwd"]=directory([m[@"pid"] intValue]);
+        if(detailed&&[m[@"mine"] boolValue])row[@"cwd"]=directory([m[@"pid"] intValue]);
         row[@"direct"]=@([m[@"own"] length]>0);
         [row removeObjectsForKeys:@[@"ticks",@"own",@"mine"]];
         [rows addObject:row];
@@ -182,12 +185,15 @@ static NSDictionary *sample(void){
     previous=all;
     static NSArray *catalog;static double refresh;
     static BOOL error;
-    if(!catalog||now-refresh>=1.8){
+    if(!detailed){
+        if(catalog){catalog=nil;[records removeAllObjects];}
+        error=NO;
+    }else if(!catalog||now-refresh>=1.8){
         NSArray *list=threads();error=!list;if(list)catalog=list;refresh=now;
     }
-    return @{@"free":@(available()),@"threads":catalog?:@[],@"error":@(error),@"ps":rows,@"pressure":@(pressure),@"swap":@(swap.xsu_used),@"valid":@(valid),@"cpu":@(total&&valid?100*(1-idle/total):0),@"cores":@(NSProcessInfo.processInfo.activeProcessorCount),@"ram":@(NSProcessInfo.processInfo.physicalMemory),@"host":NSHost.currentHost.localizedName?:@"Mac"};
+    return @{@"free":@(available()),@"threads":catalog?:@[],@"error":@(error),@"ps":rows,@"pressure":@(pressure),@"swap":@(swap.xsu_used),@"valid":@(valid),@"cpu":@(total&&valid?100*(1-idle/total):0),@"cores":@(NSProcessInfo.processInfo.activeProcessorCount),@"ram":@(NSProcessInfo.processInfo.physicalMemory),@"host":detailed?(NSHost.currentHost.localizedName?:@"Mac"):@"Mac"};
 }
-@interface Monitor : NSObject<NSApplicationDelegate,WKNavigationDelegate,WKScriptMessageHandler,NSMenuDelegate>
+@interface Monitor : NSObject<NSApplicationDelegate,WKNavigationDelegate,WKScriptMessageHandler,NSMenuDelegate,NSWindowDelegate,NSPopoverDelegate>
 @property(copy) NSDictionary *metrics;
 @property(strong) NSImage *normalIcon;
 @property(strong) NSImage *alertIcon;
@@ -200,7 +206,11 @@ static NSDictionary *sample(void){
 @property(strong) WKWebView *web;
 @property(strong) NSStatusItem *status;
 @property BOOL busy;
-@property int high;
+@property(strong) BarHistory *history;
+@property(strong) NSPopover *popover;
+@property(copy) NSString *destination;
+@property BOOL ready;
+@property BOOL refreshPending;
 @end
 @implementation Monitor
 -(NSRunningApplication *)orcaApp {
@@ -258,7 +268,7 @@ static NSDictionary *sample(void){
 }
 
 -(void)pushGrowth {
-    if(!self.report)return;
+    if(!self.report||!self.ready)return;
     NSData *data=[NSJSONSerialization dataWithJSONObject:self.report options:0 error:nil];
     NSString *json=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
     [self.web evaluateJavaScript:[NSString stringWithFormat:@"growthResult(%@)",json] completionHandler:nil];
@@ -377,8 +387,57 @@ static NSDictionary *sample(void){
     }];
 }
 
+-(void)createDashboard{
+    self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,930,680) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+    self.window.releasedWhenClosed=NO;self.window.minSize=NSMakeSize(740,550);
+    self.window.title=@"寫輪眼   ·   Project Sharingan";
+    self.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.window.delegate=self;
+    [self.window center];
+    [self.window setFrameAutosaveName:@"SharinganDashboard"];
+    self.web=[[WKWebView alloc]initWithFrame:self.window.contentView.bounds];self.web.navigationDelegate=self;
+    [self.web.configuration.userContentController addScriptMessageHandler:self name:@"monitor"];
+    self.window.contentView=self.web;
+    NSURL *url=[NSBundle.mainBundle URLForResource:@"index" withExtension:@"html"];
+    [self.web loadFileURL:url allowingReadAccessToURL:url.URLByDeletingLastPathComponent];
+}
+-(void)windowWillClose:(NSNotification *)note{
+    if(note.object!=self.window)return;
+    self.ready=NO;self.destination=nil;
+    [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"monitor"];
+    self.web.navigationDelegate=nil;
+    [self.web stopLoading];
+    self.window.delegate=nil;
+    [self.web removeFromSuperview];
+    self.web=nil;self.window=nil;self.options=nil;
+}
+-(void)openPage:(NSButton *)button{
+    self.destination=@[@"home",@"work",@"chrome",@"clean"][button.tag];
+    [self show];
+}
 -(void)show{
-    [self.window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
+    [self.popover close];
+    if(!self.window)[self createDashboard];
+    if(self.window.miniaturized)[self.window deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];[self.window makeKeyAndOrderFront:nil];
+    if(self.ready)[self requestSnapshot];
+}
+-(void)popoverDidClose:(NSNotification *)note{
+    if(note.object==self.popover)self.popover=nil;
+}
+-(void)toggleOverview{
+    if(self.popover.shown){[self.popover close];return;}
+    if(!self.popover){
+        self.popover=[NSPopover new];
+        self.popover.delegate=self;
+        self.popover.animates=NO;
+        self.popover.behavior=NSPopoverBehaviorTransient;
+        self.popover.contentViewController=[[QuickView alloc]initWithTarget:self];
+        self.popover.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    }
+    [(QuickView *)self.popover.contentViewController refresh:self.metrics];
+    NSStatusBarButton *button=self.status.button;
+    [self.popover showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMinY];
 }
 -(NSArray *)barSelection {
     return [NSUserDefaults.standardUserDefaults stringArrayForKey:@"menuMetrics"]?:@[@"cpu",@"pressure",@"free"];
@@ -392,7 +451,7 @@ static NSDictionary *sample(void){
     button.image=barImage(text,warning?self.alertIcon:self.normalIcon);
     NSString *info=[NSString stringWithFormat:@"%@　%@\n磁碟可用 %.2f GiB　交換空間 %.2f GiB\n有本機程序的 Codex %@",
                     d[@"cpu"],d[@"pressure"],[d[@"freeGiB"] doubleValue],[d[@"swapGiB"] doubleValue],d[@"agents"]];
-    button.toolTip=[NSString stringWithFormat:@"寫輪眼\n%@\n點一下開啟面板，按右鍵調整顯示項目。",info];
+    button.toolTip=[NSString stringWithFormat:@"寫輪眼\n%@\n點一下展開快速總覽，按右鍵調整顯示項目。",info];
     [button setAccessibilityLabel:[@"寫輪眼 " stringByAppendingString:info]];
 }
 -(void)toggleMetric:(NSMenuItem *)sender {
@@ -418,9 +477,10 @@ static NSDictionary *sample(void){
 }
 -(void)barClick:(id)sender {
     NSEvent *event=NSApp.currentEvent;
-    if(event.type!=NSEventTypeRightMouseUp&&!(event.modifierFlags & NSEventModifierFlagControl)){[self show];return;}
+    if(event.type!=NSEventTypeRightMouseUp&&!(event.modifierFlags & NSEventModifierFlagControl)){[self toggleOverview];return;}
+    [self.popover close];
     NSMenu *menu=[NSMenu new];
-    [menu addItemWithTitle:@"開啟寫輪眼" action:@selector(show) keyEquivalent:@""].target=self;
+    [menu addItemWithTitle:@"展開完整面板" action:@selector(show) keyEquivalent:@""].target=self;
     if(self.metrics){
         [menu addItem:NSMenuItem.separatorItem];
         for(NSString *line in [self.status.button.toolTip componentsSeparatedByString:@"\n"])
@@ -428,21 +488,15 @@ static NSDictionary *sample(void){
     }
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"選單列顯示" action:nil keyEquivalent:@""].submenu=self.metricMenu;
-    [menu addItemWithTitle:@"結束寫輪眼" action:@selector(terminate:) keyEquivalent:@""];
+    [menu addItemWithTitle:@"恢復 Orca" action:@selector(resumeOrca) keyEquivalent:@""].target=self;
+    [menu addItemWithTitle:@"重新啟動 Orca…" action:@selector(restartOrca) keyEquivalent:@""].target=self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"結束寫輪眼" action:@selector(terminate:) keyEquivalent:@""].target=NSApp;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(self.status.button.bounds)) inView:self.status.button];
 }
 
 -(void)applicationDidFinishLaunching:(NSNotification*)note{
-    self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,930,680) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-    self.window.releasedWhenClosed=NO;self.window.minSize=NSMakeSize(740,550);
-    self.window.title=@"寫輪眼   ·   Project Sharingan";
-    self.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    [self.window center];
-    self.web=[[WKWebView alloc]initWithFrame:self.window.contentView.bounds];self.web.navigationDelegate=self;
-    [self.web.configuration.userContentController addScriptMessageHandler:self name:@"monitor"];
-    self.window.contentView=self.web;
-    NSURL *url=[NSBundle.mainBundle URLForResource:@"index" withExtension:@"html"];
-    [self.web loadFileURL:url allowingReadAccessToURL:url.URLByDeletingLastPathComponent];
+    self.history=[BarHistory new];
     self.status=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     self.normalIcon=[NSImage imageWithSystemSymbolName:@"eye.fill" accessibilityDescription:@"寫輪眼"];
     self.alertIcon=[NSImage imageWithSystemSymbolName:@"exclamationmark.triangle.fill" accessibilityDescription:@"資源警示"];
@@ -464,35 +518,57 @@ static NSDictionary *sample(void){
     [menu addItemWithTitle:@"全選" action:@selector(selectAll:) keyEquivalent:@"a"];
     [menu addItemWithTitle:@"關閉視窗" action:@selector(performClose:) keyEquivalent:@"w"];
     [menu addItemWithTitle:@"結束寫輪眼" action:@selector(terminate:) keyEquivalent:@"q"];NSApp.mainMenu=main;
-    [self show];
-}
--(BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)visible{[self show];return YES;}
--(void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)navigation{
+    // One native timer for the whole app lifetime, independent of WebKit.
+    [self tick];
+    NSTimer *timer=[NSTimer timerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer){[self tick];}];
+    timer.tolerance=.2;
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
     [self scanGrowth:NO];
-    [NSTimer scheduledTimerWithTimeInterval:4*3600 repeats:YES block:^(NSTimer *timer){[self scanGrowth:YES];}];
-    [self tick];[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer){[self tick];}];
+    [NSTimer scheduledTimerWithTimeInterval:4*3600 repeats:YES block:^(NSTimer *timer){[self scanGrowth:NO];}];
+}
+-(BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)visible{
+    [self show];return YES;
+}
+-(void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)navigation{
+    if(web!=self.web)return;
+    self.ready=YES;[self requestSnapshot];
+}
+-(void)webViewWebContentProcessDidTerminate:(WKWebView *)web{
+    if(web==self.web){self.ready=NO;[web reload];}
+}
+-(void)requestSnapshot{
+    if(self.busy)self.refreshPending=YES;
+    else [self tick];
 }
 -(void)tick{
-    if(self.busy)return;self.busy=YES;
+    if(self.busy)return;
+    self.busy=YES;
+    BOOL detailed=self.ready&&self.window.visible&&!self.window.miniaturized;
+    __weak WKWebView *target=detailed?self.web:nil;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
-        NSDictionary *snap=sample();
-        NSData *data=[NSJSONSerialization dataWithJSONObject:snap options:0 error:nil];
-        NSString *json=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+        NSDictionary *snap=sample(detailed);
+        NSDictionary *metrics=[self.history record:snap];
+        NSString *json=nil;
+        if(detailed){
+            NSMutableDictionary *payload=[snap mutableCopy];
+            payload[@"cpuLevel"]=metrics[@"cpuLevel"];
+            payload[@"cooling"]=metrics[@"cooling"];
+            payload[@"barEvents"]=self.history.events;
+            payload[@"barHistory"]=self.history.series;
+            NSData *data=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+            json=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+        }
         dispatch_async(dispatch_get_main_queue(),^{
             self.busy=NO;
-            double cpu=[snap[@"cpu"] doubleValue];self.high=cpu>=90?self.high+1:0;
-            BOOL low=[snap[@"free"] unsignedLongLongValue]<10ULL*1024*1024*1024;
-            static int hold;
-            if([snap[@"pressure"] intValue]>=2)hold=6;
-            else if(hold>0)hold--;
-            BOOL warn=low||self.high>=3||hold>0;
-            self.metrics=barData(snap,self.high>=3,hold>0);
+            self.metrics=metrics;
             [self updateBar];
-            static BOOL warned;
-            if(warn&&!warned)[NSApp requestUserAttention:NSInformationalRequest];
-            warned=warn;
-            if(json)[self.web evaluateJavaScript:[NSString stringWithFormat:@"update(%@,%@)",json,self.window.isVisible?@"true":@"false"] completionHandler:^(id r,NSError *e){if(e)NSLog(@"%@",e);
-            }];
+            if(self.popover.shown)[(QuickView *)self.popover.contentViewController refresh:metrics];
+            if(json&&self.ready&&target==self.web){
+                NSString *go=self.destination?[NSString stringWithFormat:@";go('%@')",self.destination]:@"";
+                self.destination=nil;
+                [self.web evaluateJavaScript:[NSString stringWithFormat:@"update(%@,true)%@",json,go] completionHandler:nil];
+            }
+            if(self.refreshPending){self.refreshPending=NO;[self tick];}
         });
     }});
 }
@@ -506,10 +582,10 @@ static int printReport(BOOL json) {
     if(!source||context.exception||context[@"cliReport"].isUndefined)return 1;
 
     NSMutableArray *window=[NSMutableArray array];
-    sample();
+    sample(YES);
     for(int i=0;i<5;i++){@autoreleasepool{
         sleep(1);
-        NSDictionary *snapshot=sample();
+        NSDictionary *snapshot=sample(YES);
         if(![snapshot[@"valid"] boolValue])[window removeAllObjects];
         [window addObject:snapshot];
     }}
@@ -538,9 +614,9 @@ int main(int argc,char **argv){@autoreleasepool{
                   "  --sample  Private raw diagnostics. Contains sensitive data. Do not share.\n",help?stdout:stderr);
             return help?0:64;
         }
-        sample();sleep(1);NSData *d=[NSJSONSerialization dataWithJSONObject:sample() options:0 error:nil];
+        sample(YES);sleep(1);NSData *d=[NSJSONSerialization dataWithJSONObject:sample(YES) options:0 error:nil];
         fwrite(d.bytes,1,d.length,stdout);return 0;
     }
     NSApplication *app=NSApplication.sharedApplication;
-    Monitor *delegate=[Monitor new];app.delegate=delegate;[app setActivationPolicy:NSApplicationActivationPolicyRegular];[app run];
+    Monitor *delegate=[Monitor new];app.delegate=delegate;[app setActivationPolicy:NSApplicationActivationPolicyAccessory];[app run];
 }return 0;}

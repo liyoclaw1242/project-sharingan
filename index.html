@@ -27,13 +27,15 @@ function update(s,visible=true){
  if(time-lastTick>6000||s.valid===false){samples=[];history=[];previousAlert=''}
  lastTick=time
  samples.push(s);if(samples.length>15)samples.shift()
- history.push(s.cpu);if(history.length>60)history.shift()
+ if(s.barHistory)history=s.barHistory.slice()
+ else {history.push(s.cpu);if(history.length>60)history.shift()}
  const result=diagnose(samples)
  rememberChrome(s,time)
  for(const p of s.ps)if(p.id)seen.set(p.id,{...p,at:time})
  for(const [k,p] of seen)if(time-p.at>600000)seen.delete(k)
  const alert=[result.cpu,result.memory].join('/')
- if(result.level&&alert!==previousAlert){
+ if(s.barEvents)events=s.barEvents
+ else if(result.level&&alert!==previousAlert){
   const source=p=>{if(!p)return '無可讀程序';const t=s.threads.find(t=>t.id===p.id);return (t?(t.project||base(t.dir))+' / '+t.title+' · ':'')+p.name+' #'+p.pid}
   events.unshift(stamp(time)+'　'+[result.cpu?'全機 CPU '+pct(s.cpu)+'　單一程序平均最高 '+source(result.topCPU):'',result.memory?'記憶體壓力'+(result.memory===2?'危急':'偏高')+'　單一程序占用最高 '+source(result.topMem)+' · '+size(result.topMem?.mem||0)+'　交換空間 '+size(s.swap):''].filter(Boolean).join('　／　'))
   events.length=Math.min(20,events.length)

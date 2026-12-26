@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import "Status.h"
+#import "Overview.h"
 int main(){@autoreleasepool{
     NSMutableDictionary *s=[@{@"valid":@YES,@"cpu":@32.1,@"pressure":@1,@"free":@(22ULL<<30),@"swap":@(3ULL<<30),@"ps":@[@{@"id":@"a"},@{@"id":@"a"},@{@"id":@""}]} mutableCopy];
     NSDictionary *d=barData(s,NO,NO);
@@ -29,5 +30,23 @@ int main(){@autoreleasepool{
     }
     puts("PASS rendered white status icons and labels");
     s[@"valid"]=@NO;assert([barData(s,NO,NO)[@"cpu"] containsString:@"—"]);
+    BarHistory *history=[BarHistory new];
+    s[@"pressure"]=@1;s[@"valid"]=@YES;s[@"cpu"]=@95;s[@"free"]=@(16ULL<<30);
+    s[@"ps"]=@[@{@"pid":@5,@"name":@"a",@"cpu":@1,@"mem":@2048},
+               @{@"pid":@6,@"name":@"b",@"cpu":@90,@"mem":@1024}];
+    assert([[[history record:s][@"leaders"] firstObject][0] hasPrefix:@"a"]);
+    [history record:s];
+    NSDictionary *busy=[history record:s];
+    assert([busy[@"cpuLevel"] intValue]==2&&[busy[@"leaders"][0][0] hasPrefix:@"b"]);
+    assert(history.events.count==1);
+    for(int i=0;i<70;i++)[history record:s];
+    assert(history.series.count==60&&history.events.count==1);
+    s[@"valid"]=@NO;s[@"cpu"]=@0;
+    assert([[history record:s][@"cpuLevel"] intValue]==0);
+    assert(history.series.count==1);
+    s[@"valid"]=@YES;
+    for(int i=0;i<50;i++){s[@"pressure"]=i%2?@2:@4;[history record:s];}
+    assert(history.events.count==20);
+    puts("PASS native history limits, ranking and wake reset");
     puts("PASS metric selection, visibility, thread deduplication, alerts and warm-up");
 }return 0;}
