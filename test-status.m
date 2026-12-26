@@ -13,6 +13,21 @@ int main(){@autoreleasepool{
         NSAttributedString *label=barLabel(text);
         assert([[label attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:NSColor.whiteColor]);
     }
+    for(NSString *name in @[@"eye.fill",@"exclamationmark.triangle.fill"]){
+        NSImage *icon=[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+        NSImage *image=barImage(t,icon);
+        assert(!image.isTemplate && image.size.width>barImage(@"",icon).size.width);
+        NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+        int whiteIcon=0,whiteText=0;
+        for(int x=0;x<rep.pixelsWide;x++)for(int y=0;y<rep.pixelsHigh;y++){
+            NSColor *c=[[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            if(c.alphaComponent>.75 && c.redComponent>.95 && c.greenComponent>.95 && c.blueComponent>.95){
+                if(x<22*rep.pixelsWide/image.size.width)whiteIcon++;else whiteText++;
+            }
+        }
+        assert(whiteIcon>10 && whiteText>30);
+    }
+    puts("PASS rendered white status icons and labels");
     s[@"valid"]=@NO;assert([barData(s,NO,NO)[@"cpu"] containsString:@"—"]);
     puts("PASS metric selection, visibility, thread deduplication, alerts and warm-up");
 }return 0;}

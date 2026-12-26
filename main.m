@@ -348,10 +348,7 @@ static NSDictionary *sample(void){
     BOOL warning=[d[@"alerts"] count]>0;
     NSStatusBarButton *button=self.status.button;
     NSString *text=barTitle(d,self.barSelection);
-    button.attributedTitle=barLabel(text);
-    button.imagePosition=text.length?NSImageLeft:NSImageOnly;
-    button.image=warning?self.alertIcon:self.normalIcon;
-    button.contentTintColor=NSColor.whiteColor;
+    button.image=barImage(text,warning?self.alertIcon:self.normalIcon);
     NSString *info=[NSString stringWithFormat:@"%@　%@\n磁碟可用 %.2f GiB　交換空間 %.2f GiB\n有本機程序的 Codex %@",
                     d[@"cpu"],d[@"pressure"],[d[@"freeGiB"] doubleValue],[d[@"swapGiB"] doubleValue],d[@"agents"]];
     button.toolTip=[NSString stringWithFormat:@"寫輪眼\n%@\n點一下開啟面板，按右鍵調整顯示項目。",info];
@@ -408,7 +405,8 @@ static NSDictionary *sample(void){
     self.status=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     self.normalIcon=[NSImage imageWithSystemSymbolName:@"eye.fill" accessibilityDescription:@"寫輪眼"];
     self.alertIcon=[NSImage imageWithSystemSymbolName:@"exclamationmark.triangle.fill" accessibilityDescription:@"資源警示"];
-    self.status.button.image=self.normalIcon;
+    self.status.button.imagePosition=NSImageOnly;
+    self.status.button.image=barImage(@"",self.normalIcon);
     self.status.button.target=self;self.status.button.action=@selector(barClick:);
     [self.status.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
     NSMenu *main=[NSMenu new],*menu=[NSMenu new];NSMenuItem *root=[NSMenuItem new];[main addItem:root];root.submenu=menu;

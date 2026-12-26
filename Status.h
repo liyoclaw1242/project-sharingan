@@ -42,3 +42,19 @@ static NSAttributedString *barLabel(NSString *text){
         NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium]
     }];
 }
+
+// Render a non-template image so menu bar vibrancy cannot retint the label.
+static NSImage *barImage(NSString *text,NSImage *symbol){
+    NSAttributedString *label=barLabel(text);
+    NSSize size=NSMakeSize(text.length?24+ceil(label.size.width)+2:20,20);
+    NSImage *image=[NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect){
+        NSRect icon=NSMakeRect(1,2,18,16);
+        [symbol drawInRect:icon];
+        [NSColor.whiteColor setFill];
+        NSRectFillUsingOperation(icon,NSCompositingOperationSourceIn);
+        if(text.length)[label drawAtPoint:NSMakePoint(24,round((rect.size.height-label.size.height)/2))];
+        return YES;
+    }];
+    image.template=NO;
+    return image;
+}
