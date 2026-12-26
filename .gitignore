@@ -37,6 +37,7 @@ stress-test.md
 *.mov
 *.mp4
 !Assets/AppIcon.png
+!Assets/Phoenix.png
 
 # Credentials and machine-specific settings
 .env

@@ -15,7 +15,7 @@ for points in 16 32 128 256 512; do
   done
 done
 iconutil -c icns "$setdir" -o "$app/Resources/Sharingan.icns"
-cp "$setdir/icon_128x128.png" "$app/Resources/Brand.png"
+cp Assets/Phoenix.png "$app/Resources/"
 rm "$setdir"/*.png
 rmdir "$setdir" "$icons"
 cp index.html report.js theme.css "$app/Resources/"
@@ -26,7 +26,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>寫輪眼</string>
 <key>CFBundleExecutable</key><string>Sharingan</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>CFBundleIconFile</key><string>Sharingan.icns</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
